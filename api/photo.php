@@ -42,6 +42,25 @@ foreach ($mlsHostSuffixes as $suffix) {
     if ($host === $suffix || str_ends_with($host, '.' . $suffix)) { $isMlsHost = true; break; }
 }
 
+// ── Media-only guard (2026-12-14, security lockdown) ─────────
+// The host allow-list above still let an anonymous visitor point this proxy at
+// the MLS data API itself (api.cotality.com/trestle/odata/...), which answered
+// with live listing and member data under Chip's MLS credentials. Photos only:
+// MLS hosts may be fetched only on a media path, never the data or token API;
+// Google may be fetched only for Street View pictures.
+$path = strtolower(rawurldecode($parsed['path'] ?? ''));
+if ($isMlsHost) {
+    if (str_contains($path, '/odata') || str_contains($path, '/oidc')
+        || str_contains($path, '$metadata') || str_contains($path, '/connect/')
+        || !str_contains($path, '/media/')) {
+        http_response_code(403);
+        exit('Not a photo');
+    }
+} elseif (!($host === 'maps.googleapis.com' && str_starts_with($path, '/maps/api/streetview'))) {
+    http_response_code(403);
+    exit('Not a photo');
+}
+
 try {
     $token = getAccessToken();
 } catch (Exception $e) {
@@ -92,6 +111,15 @@ if ($httpCode !== 200 || empty($body)) {
     exit('Photo unavailable');
 }
 
+// Only ever hand back a raster image (2026-12-14). Anything else (JSON, HTML,
+// SVG with script) is refused, so this proxy can never serve a page or data
+// from this site's own origin.
+$mimeBase = strtolower(trim(explode(';', (string)$mime)[0]));
+if (!in_array($mimeBase, ['image/jpeg', 'image/jpg', 'image/png', 'image/gif', 'image/webp', 'image/avif', 'image/heic', 'image/heif', 'image/bmp'], true)) {
+    http_response_code(502);
+    exit('Photo unavailable');
+}
+header('X-Content-Type-Options: nosniff');
 header('Content-Type: ' . ($mime ?: 'image/jpeg'));
 header('Cache-Control: public, max-age=86400');
 echo $body;
